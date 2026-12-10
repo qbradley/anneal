@@ -15,6 +15,7 @@ mod helpers;
 mod host_and_stage_security;
 mod inspect_e2e;
 mod inspect_profile_v2_e2e;
+mod option_ok_or;
 mod receipt_and_bindings;
 mod sharded_capture_and_cache;
 mod spec_envelope_e2e;

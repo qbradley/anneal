@@ -1139,7 +1139,6 @@ fn core_call_op(tys: &TyDefs, op: &CoreCallOp, indent: usize) -> String {
         CoreCallOp::OptionUnwrap { inner } => {
             format!("(Trusted.MirAst.CoreCallOp.optionUnwrap {})", ty_at(tys, inner, indent))
         }
-        CoreCallOp::OptionOkOr => "Trusted.MirAst.CoreCallOp.optionOkOr".into(),
         CoreCallOp::TryBranchResult { ok, err } => format!(
             "(Trusted.MirAst.CoreCallOp.tryBranchResult {} {})",
             ty_at(tys, ok, indent),

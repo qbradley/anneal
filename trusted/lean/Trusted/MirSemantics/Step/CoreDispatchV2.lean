@@ -1130,7 +1130,7 @@ noncomputable def execCoreCallWithMemOutcome (m : MemoryState)
   | .ptrWriteUnaligned _
   | .ptrCopyNonoverlapping _ _ | .ptrCopyFromNonoverlapping _ | .ptrWrite _
   | .ptrCopy _ _ | .ptrCopyFrom _ | .ptrSwap _ | .optionIsSome _
-  | .optionIsNone _ | .optionTake _ | .optionUnwrap _ | .optionOkOr | .tryBranchResult _ _
+  | .optionIsNone _ | .optionTake _ | .optionUnwrap _ | .tryBranchResult _ _
   | .tryBranchOption _ | .fromResidualResult _ _ | .fromResidualOption _
   | .defaultVal _ | .refIntPartialEq _ _ _ | .refIntOrdCmp _ _
   | .unitPartialEq _
@@ -1330,7 +1330,7 @@ noncomputable def isPureValueCoreCallOpTb : CoreCallOp → Bool
   | .numOverflowingAdd _ _ | .numOverflowingSub _ _ | .numOverflowingMul _ _
   | .cmpMin _ _ | .cmpMax _ _ | .cmpClamp _ _ | .memSizeOf _ | .usizeUncheckedSub
   | .intToLeBytes _ _ | .intFromLeBytes _ _ | .optionUnwrap _
-  | .optionOkOr | .tryBranchResult _ _ | .tryBranchOption _
+  | .tryBranchResult _ _ | .tryBranchOption _
   | .fromResidualResult _ _ | .fromResidualOption _ | .panicAbort => true
   | _ => false
 

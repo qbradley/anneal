@@ -664,23 +664,6 @@ pub(in crate::extract) fn core_call_op<'tcx>(
                 inner: ty(tcx, inner_ty)?,
             })
         }
-        "core::option::Option::<T>::ok_or" => {
-            // "Some(v) => Ok(v), None => Err(err)": on Some the eager error
-            // is dropped. A fieldless layout alone does not rule out Drop.
-            // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L1334-L1339
-            let [ok, err] = fn_args.as_slice() else {
-                return Err(format!("unexpected type arguments in {path}"));
-            };
-            if !ok.as_type().is_some_and(|t| matches!(t.kind(), ty::Int(_) | ty::Uint(_)))
-                || !err.as_type().is_some_and(|t| {
-                    matches!(t.kind(), ty::Adt(d, _) if d.is_struct() && d.non_enum_variant().fields.is_empty())
-                        && !t.needs_drop(tcx, typing_env)
-                })
-            {
-                return Err(format!("{path} requires an integer and a drop-free fieldless struct"));
-            }
-            Ok(ir::CoreCallOp::OptionOkOr)
-        }
         // `?`: `Try::branch` and `FromResidual::from_residual` on `Result` and
         // `Option`, resolved to their `core` impls, whose generic arguments
         // are the impls' (`[T, E]` for `impl<T, E> Try for Result<T, E>`;

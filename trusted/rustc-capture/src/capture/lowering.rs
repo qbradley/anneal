@@ -361,7 +361,10 @@ pub(crate) fn finalize_session_ctfe_audit(tcx: TyCtxt<'_>) -> Result<(), String>
     Ok(())
 }
 
-pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<CaptureArtifacts, Failure> {
+pub(super) fn collect<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    ctx: &Callbacks<'_>,
+) -> Result<CaptureArtifacts, Failure> {
     let Callbacks {
         args, declared_env, declared_externs, verified_sysroot, verified_compiler, ..
     } = *ctx;
@@ -755,7 +758,9 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
         exclusion_index: &'a ExclusionIndex,
         stub_index: &'a StubIndex,
         crate_facts: &'a tripwires::CrateFacts<'a>,
-        raw_bodies: Vec<(LocalDefId, String, extract::ExtractedBody<'tcx>)>,
+        /// A missing local definition denotes a captured sysroot body, not
+        /// an external stub: its instructions and proof obligations remain.
+        raw_bodies: Vec<(Option<LocalDefId>, String, extract::ExtractedBody<'tcx>)>,
         /// The instance of each entry of `raw_bodies` that is an
         /// instantiation of a generic function, whose definition's MIR is
         /// polymorphic in the instance's arguments.
@@ -1127,6 +1132,46 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
                 return Ok(());
             }
             let path = extract::instance_path(tcx, instance);
+            if !instance.def_id().is_local() {
+                if depth > MAX_INSTANTIATION_DEPTH
+                    || self.instance_indices.len() >= MAX_CALLED_INSTANCES
+                {
+                    return Err(Failure::unsupported("imported instance limit exceeded"));
+                }
+                collisions.check_shadowed_external_crates(tcx)?;
+                if let Some((ext, shadowed)) =
+                    extract::find_shadowed_local_def_in_args(tcx, instance.args)
+                {
+                    return Err(Failure::unsupported(format!(
+                        "external crate shadowing: instantiation `{path}` references \
+                         crate-local `{shadowed}` shadowing external crate `{ext}`"
+                    )));
+                }
+                if !self.seen_instance_paths.insert(path.clone()) {
+                    return Err(Failure::unsupported(format!(
+                        "canonical imported instance path collision: `{path}`"
+                    )));
+                }
+                match extract::extract_imported_body(
+                    tcx,
+                    instance,
+                    self.features,
+                    self.aliasing_mode,
+                ) {
+                    Ok((extracted, dyn_info)) => {
+                        self.record_dyn_info(tcx, dyn_info)?;
+                        let index = self.raw_bodies.len();
+                        self.instance_indices.insert(instance, index);
+                        self.instance_body_indices.insert(instance, index);
+                        self.raw_bodies.push((None, path, extracted));
+                        self.raw_instances.push(Some(instance));
+                    }
+                    Err(reason) => {
+                        self.unsupported.push(ir::Unsupported { def_id: 0, path, reason })
+                    }
+                }
+                return Ok(());
+            }
             let Some(resolved_local) = instance.def_id().as_local() else {
                 self.unsupported.push(ir::Unsupported {
                     def_id: 0,
@@ -1232,7 +1277,7 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
             for &called in extracted.instances() {
                 self.instance_queue.push_back((called, depth + 1));
             }
-            self.raw_bodies.push((def, path, extracted));
+            self.raw_bodies.push((Some(def), path, extracted));
             self.raw_instances.push(instance);
         }
     }
@@ -1817,6 +1862,11 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
             if extracted.is_external() {
                 continue;
             }
+            // Imported bodies admit no calls or constant dependencies; their
+            // concrete argument types have already passed ordinary lowering.
+            let Some(def) = def else {
+                continue;
+            };
             if let Err(reason) = exclusion_index.check_mentioned_items(
                 tcx,
                 *def,
@@ -1902,7 +1952,7 @@ pub(super) fn collect<'tcx>(tcx: TyCtxt<'tcx>, ctx: &Callbacks<'_>) -> Result<Ca
             })
             .map_err(|reason| {
                 Failure::unsupported_items(vec![ir::Unsupported {
-                    def_id: def.local_def_index.as_u32(),
+                    def_id: def.map_or(0, |d| d.local_def_index.as_u32()),
                     path,
                     reason,
                 }])

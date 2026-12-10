@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rustc_abi::ExternAbi;
 use rustc_middle::mir::{self, MirPhase, RuntimePhase};
 use rustc_middle::ty::{self, TyCtxt, TypeVisitableExt, TypingEnv};
-use rustc_span::def_id::LocalDefId;
+use rustc_span::def_id::{DefId, LocalDefId};
 
 use crate::ir;
 
@@ -73,7 +73,7 @@ pub(crate) enum RawTerminator {
         target: Option<u32>,
         unwind: ir::UnwindAction,
     },
-    /// A call of a monomorphic instance of a generic crate-local function,
+    /// A call of a monomorphic local or admitted sysroot function,
     /// the body's `slot`-th entry of [`ExtractedBody::instances`], which
     /// capture extracts as its own body (transitive instantiation).
     InstanceCall {
@@ -429,13 +429,14 @@ pub(crate) fn extract_body_with_aliasing<'tcx>(
 ) -> Result<(ExtractedBody<'tcx>, BodyDynInfo<'tcx>)> {
     body_inner(
         tcx,
-        def,
+        def.to_def_id(),
         None,
         body,
         TypingEnv::fully_monomorphized(),
         features,
         allow_foreign_exports,
         aliasing_mode,
+        false,
     )
 }
 
@@ -468,25 +469,48 @@ pub(crate) fn extract_instantiated_body_with_aliasing<'tcx>(
 ) -> Result<(ExtractedBody<'tcx>, BodyDynInfo<'tcx>)> {
     body_inner(
         tcx,
-        resolved.resolved_local,
+        resolved.resolved_local.to_def_id(),
         Some(resolved.instance),
         &resolved.body,
         resolved.typing_env,
         features,
         allow_foreign_exports,
         aliasing_mode,
+        false,
+    )
+}
+
+/// Extract a validated, call-free sysroot body with empty drop glue.
+pub(crate) fn extract_imported_body<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: ty::Instance<'tcx>,
+    features: crate::capture::FeaturePolicy<'_>,
+    aliasing_mode: ir::AliasingMode,
+) -> Result<(ExtractedBody<'tcx>, BodyDynInfo<'tcx>)> {
+    let body = crate::sysroot_mir::load(tcx, instance)?;
+    body_inner(
+        tcx,
+        instance.def_id(),
+        Some(instance),
+        &body,
+        TypingEnv::fully_monomorphized(),
+        features,
+        false,
+        aliasing_mode,
+        true,
     )
 }
 
 fn body_inner<'tcx>(
     tcx: TyCtxt<'tcx>,
-    def: LocalDefId,
+    def: DefId,
     instance: Option<ty::Instance<'tcx>>,
     body: &mir::Body<'tcx>,
     typing_env: TypingEnv<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
     aliasing_mode: ir::AliasingMode,
+    empty_drop_cleanup: bool,
 ) -> Result<(ExtractedBody<'tcx>, BodyDynInfo<'tcx>)> {
     types::with_aliasing_mode(aliasing_mode, || {
         body_inner_in_mode(
@@ -498,19 +522,21 @@ fn body_inner<'tcx>(
             features,
             allow_foreign_exports,
             aliasing_mode,
+            empty_drop_cleanup,
         )
     })
 }
 
 fn body_inner_in_mode<'tcx>(
     tcx: TyCtxt<'tcx>,
-    def: LocalDefId,
+    def: DefId,
     instance: Option<ty::Instance<'tcx>>,
     body: &mir::Body<'tcx>,
     typing_env: TypingEnv<'tcx>,
     features: crate::capture::FeaturePolicy<'_>,
     allow_foreign_exports: bool,
     aliasing_mode: ir::AliasingMode,
+    empty_drop_cleanup: bool,
 ) -> Result<(ExtractedBody<'tcx>, BodyDynInfo<'tcx>)> {
     // Refuse intrinsics before reading the body: calls to an intrinsic need
     // not execute its fallback body. Once `#![feature(intrinsics)]` is
@@ -600,8 +626,10 @@ fn body_inner_in_mode<'tcx>(
         // calls use ([`closures::closure_call`]); its synthetic generic
         // parameters are fixed by its non-generic parent.
         None if tcx.def_kind(def) == rustc_hir::def::DefKind::Closure => (
-            closures::closure_body_signature(tcx, def, body, typing_env)?,
-            item_identity(tcx, def.to_def_id()),
+            closures::closure_body_signature(
+                tcx, def.as_local().ok_or("external closure body")?, body, typing_env,
+            )?,
+            item_identity(tcx, def),
         ),
         None => {
             // Admit uninstantiated bodies whose own and parent generics are
@@ -619,7 +647,7 @@ fn body_inner_in_mode<'tcx>(
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/generics.rs#L12-L17
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/generics.rs#L112-L121
             // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/queries.rs#L416-L423
-            let mut cur_gen = Some(def.to_def_id());
+            let mut cur_gen = Some(def);
             while let Some(did) = cur_gen {
                 let gens = tcx.generics_of(did);
                 for param in &gens.own_params {
@@ -631,7 +659,7 @@ fn body_inner_in_mode<'tcx>(
                 }
                 cur_gen = gens.parent;
             }
-            crate::mono::check_closed_definition_bounds(tcx, def.to_def_id())?;
+            crate::mono::check_closed_definition_bounds(tcx, def)?;
             // With non-lifetime generics refused and bounds closed, the
             // identity instantiation is the only one. Normalize projections and
             // instantiate late-bound regions with `ReErased` so signature types
@@ -642,7 +670,7 @@ fn body_inner_in_mode<'tcx>(
                 .try_normalize_erasing_regions(typing_env, bound_sig)
                 .map_err(|_| "failed to normalize function signature".to_owned())?;
             let sig = tcx.instantiate_bound_regions_with_erased(normalized_sig);
-            (sig, item_identity(tcx, def.to_def_id()))
+            (sig, item_identity(tcx, def))
         }
         Some(inst) => {
             let bound_sig = tcx.fn_sig(def).instantiate(tcx, inst.args);
@@ -668,7 +696,9 @@ fn body_inner_in_mode<'tcx>(
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_abi/src/extern_abi.rs#L31-L32
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/abi_map.rs#L108-L117
     let abi = admitted_abi_kind(tcx, signature, allow_foreign_exports)?;
-    closures::check_closure_escapes(tcx, def, body)?;
+    if let Some(local) = def.as_local() {
+        closures::check_closure_escapes(tcx, local, body)?;
+    }
     atomic::check_body(tcx, body)?;
     // Codegen attributes can make calls execute another definition or add
     // entry and link-time obligations that the signature does not record.
@@ -676,7 +706,7 @@ fn body_inner_in_mode<'tcx>(
     // `#[export_name = ...]` (recorded in `ffi_exports.json`), while refusing
     // `#[track_caller]` (whose implicit caller-location ABI parameter C callers
     // do not supply) and keeping every other codegen attribute refused.
-    codegen_attrs_for_def_with_options(tcx, def.to_def_id(), abi.is_rust(), false, !abi.is_rust())?;
+    codegen_attrs_for_def_with_options(tcx, def, abi.is_rust(), false, !abi.is_rust())?;
     // A cleanup block "lies on an unwind path", and "Unwind blocks must only
     // branch to other unwind blocks." Under `-Cpanic=unwind` or on non-Rust
     // ABIs (`!abi.is_rust()`), refuse every cleanup block before translating
@@ -688,12 +718,16 @@ fn body_inner_in_mode<'tcx>(
     // ([`drops::validate_dead_cleanup_blocks`]), cleanup blocks are erased to
     // empty `Terminator::Unsupported` blocks while preserving all basic-block
     // indices, and `UnwindAction::Cleanup(_)` edges targeting them lower to
-    // `ir::UnwindAction::Unreachable`.
+    // `ir::UnwindAction::Unreachable`. Imported CTFE bodies take the same
+    // dead-cleanup path only after `sysroot_mir::load` has rejected every
+    // call/assert and verified that every drop has empty glue, independently
+    // of the consumer's panic strategy.
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/mir/mod.rs#L1337-L1341
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_target/src/spec/mod.rs#L821-L825
     // https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/compiler/rustc_middle/src/ty/layout.rs#L1236-L1297
-    let elide_dead_cleanup_blocks =
-        abi.is_rust() && tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort;
+    let elide_dead_cleanup_blocks = abi.is_rust()
+        && (tcx.sess.panic_strategy() == rustc_target::spec::PanicStrategy::Abort
+            || empty_drop_cleanup);
     let erased_cleanup_blocks = if elide_dead_cleanup_blocks {
         Some(drops::validate_dead_cleanup_blocks(&body.basic_blocks)?)
     } else {
@@ -909,7 +943,8 @@ fn body_inner_in_mode<'tcx>(
     // unsafe declaration as an unrestricted safe entry point.
     let ffi_export = if !abi.is_rust() {
         Some(crate::ffi_exports::extract_export(
-            tcx, def, instance, signature, &identity, abi, typing_env,
+            tcx, def.as_local().ok_or("external foreign export")?, instance,
+            signature, &identity, abi, typing_env,
         )?)
     } else {
         None

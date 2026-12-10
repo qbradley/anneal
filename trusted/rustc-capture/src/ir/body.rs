@@ -2692,11 +2692,6 @@ impl Body {
                                 || (matches!(inner, Ty::NonZero(_))
                                     && opt_ty.adt_option_payload() == Some(inner)))
                                 && dst_ty == *inner => {}
-                        (CoreCallOp::OptionOkOr, [Ty::Option { elem }, err])
-                            if matches!(elem.as_ref(), Ty::Int(_))
-                                && matches!(err, Ty::Struct(s) if s.fields().is_empty()
-                                    && s.layout().size() == 0)
-                                && dst_ty.adt_result_payloads() == Some((elem.as_ref(), err)) => {}
                         (
                             CoreCallOp::PanicAbort,
                             [Ty::Ref {
@@ -3946,8 +3941,7 @@ impl Body {
                             f(ok);
                             f(err);
                         }
-                        CoreCallOp::OptionOkOr
-                        | CoreCallOp::SliceLen
+                        CoreCallOp::SliceLen
                         | CoreCallOp::SliceGetUncheckedRangeTo
                         | CoreCallOp::SliceGetUncheckedRangeFrom
                         | CoreCallOp::SliceGetUncheckedRange

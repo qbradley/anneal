@@ -141,14 +141,15 @@ pub(super) fn is_unreachable_unchecked_call<'tcx>(
 /// `.fault .unsupported` in `Trusted.MirSemantics` if reachable while
 /// permitting verified functions whose diverging guard branches are proved
 /// unreachable.
-/// Returning calls (`target: Some(_)`) without cleanup unwinds admit four
+/// Returning calls (`target: Some(_)`) without cleanup unwinds admit five
 /// callee classes: intra-crate calls ([`RawTerminator::LocalCall`], direct or
 /// dispatched to a crate-local impl by [`local_trait_impl_callee`]),
 /// the provided `PartialEq::ne` on crate-local types
 /// ([`default_partial_eq_ne`], [`RawTerminator::LocalCallNe`], Profile v2),
-/// the closed [`ir::CoreCallOp`] table (Profile v2), and audited `core::num`
-/// sysroot calls ([`verify_sysroot_num_call`], both profiles). A sysroot
-/// `core` callee in the `CoreCallOp` table always lowers to `CoreCall`.
+/// the closed [`ir::CoreCallOp`] table (Profile v2), imported const-function
+/// bodies ([`crate::sysroot_mir`]), and audited `core::num` sysroot calls
+/// ([`verify_sysroot_num_call`], both profiles). Imported bodies use ordinary
+/// calls; a remaining `core` callee in the table lowers to `CoreCall`.
 /// `Drop` is admitted in Profile v2 for unprojected locals and `*r`
 /// dereferences (`r: &mut Vec<T>` or `&mut Box<P>`) whose drop glue contains
 /// only `Vec`, `Box` (`Global` allocator), structs/tuples/arrays, and `Option`
@@ -416,11 +417,22 @@ pub(super) fn terminator<'tcx>(
                     unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
                 })
             } else if let Some(path) = core_or_alloc_def_path(tcx, callee_did) {
+                if let Some(instance) =
+                    crate::sysroot_mir::resolve(tcx, typing_env, callee_did, generic_args)?
+                {
+                    return Ok(RawTerminator::InstanceCall {
+                        slot: instance_slot(instances, instance),
+                        args,
+                        dst: local(destination)?,
+                        target: Some(target_bb.as_u32()),
+                        unwind: unwind_action(*unwind, "call", call_erased_cleanup)?,
+                    });
+                }
                 // `core_or_alloc_def_path` pins the callee to the authenticated
                 // sysroot `core` or `alloc`, so neither a crate-local
                 // `mod core` nor a local crate built with `--crate-name core`
-                // reaches this branch. The closed Profile v2 `CoreCallOp`
-                // table takes precedence;
+                // reaches this branch. After imported bodies, the closed
+                // Profile v2 `CoreCallOp` table takes precedence;
                 // remaining `core::num` arithmetic goes through the shared
                 // sysroot path (both profiles), where `verify_sysroot_num_call`
                 // re-checks the callee's `instance_mir` shape.
