@@ -1563,6 +1563,12 @@ reason = "tier1_candidate"
 note = "Pure Option helper; candidate for Tier-1 0-TCB MIR lowering."
 
 [[excluded]]
+lean_ctor = "optionOkOr"
+rust_variant = "OptionOkOr"
+reason = "tier1_candidate"
+note = "Integer Option and drop-free fieldless error; candidate for Tier-1 MIR lowering."
+
+[[excluded]]
 lean_ctor = "tryBranchResult"
 rust_variant = "TryBranchResult"
 reason = "tier1_candidate"

@@ -1372,6 +1372,26 @@ noncomputable def execCoreContractOpInfallible (m : MemoryState)
       .error .unsupported
     else
       execMemReplace m (.option inner) p (.optionVal none)
+  -- `Option::ok_or`: "Some(v) => Ok(v)," and "None => Err(err),"
+  -- https://github.com/rust-lang/rust/blob/f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1/library/core/src/option.rs#L1334-L1339
+  -- Capture rejects error types with drop glue: discarding `e` on `Some`
+  -- cannot execute user code. Validate `e` even when it is discarded.
+  | .optionOkOr, [(.option (.int w s), .optionVal o), (.struct_ l [], e)] =>
+    let ok := MirTy.int w s
+    let err := MirTy.struct_ l []
+    match dstTy with
+    | .adtEnum _ vs =>
+      if !Nat.beq l.size 0 || !adtResultShapeV2 ok err vs then
+        .error .unsupported
+      else if !checkValV2 e err then
+        .error .undefined
+      else
+        match o with
+        | some v =>
+          if checkValV2 v ok then .ok (.adtVal 0 (.tuple [v]), m)
+          else .error .undefined
+        | none => .ok (.adtVal 1 (.tuple [e]), m)
+    | _ => .error .unsupported
   -- `<Result<ok, err> as Try>::branch` (`library/core/src/result.rs:2177-2182`,
   -- `rust-lang/rust` `f8a08b688cbe60acc386ed1fbd1b7cbaaf5576b1`):
   -- "Ok(v) => ControlFlow::Continue(v), Err(e) => ControlFlow::Break(Err(e))".

@@ -598,6 +598,23 @@ noncomputable def tryResTy (ok err : MirTy) : MirTy :=
   .adtEnum ⟨70, 2, 0, .isize, true, [0, 1], 0, .i8, false, 0, 1, .direct⟩
     [.struct_ ⟨71, 2, 0, [1]⟩ [ok], .struct_ ⟨72, 2, 0, [1]⟩ [err]]
 
+/-- `ok_or` maps the two tags oppositely to `Option`'s variant indices.
+The discarded eager error must be valid even when the receiver is `Some`. -/
+theorem refute_option_ok_or :
+    let ok := MirTy.int .isize false
+    let err := MirTy.struct_ ⟨70, 0, 0, []⟩ []
+    let dst := MirTy.adtEnum ⟨71, 16, 3, .isize, true, [0, 1], 0, .i64,
+      false, 0, 1, .direct⟩
+      [.struct_ ⟨72, 16, 3, [8]⟩ [ok], .struct_ ⟨73, 16, 3, [8]⟩ [err]]
+    let x := Val.scalar ⟨.isize, false, 123⟩
+    let run := fun o e => execCoreContractOp MemoryState.empty .optionOkOr
+      [(.option ok, .optionVal o), (err, e)] dst
+    run (some x) (.tuple []) = .ok (.adtVal 0 (.tuple [x]), MemoryState.empty) ∧
+    run none (.tuple []) = .ok (.adtVal 1 (.tuple [.tuple []]), MemoryState.empty) ∧
+    run (some x) .unit = .error .undefined ∧
+    run (some .unit) (.tuple []) = .error .undefined :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 /-- `?`'s residual `Result<Infallible, err>`, `Variants::Single { index: 1 }`.
 -/
 noncomputable def tryResidualTy (err : MirTy) : MirTy :=

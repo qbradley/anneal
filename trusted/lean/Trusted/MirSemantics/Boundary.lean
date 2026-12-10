@@ -683,7 +683,7 @@ noncomputable def coreCallOpDynTraitIdsAdmittedV2 (vtables : List VTableDesc) :
     tyDynTraitIdsAdmittedV2 vtables ty
   | .tryBranchResult ok err | .fromResidualResult ok err =>
     tyDynTraitIdsAdmittedV2 vtables ok && tyDynTraitIdsAdmittedV2 vtables err
-  | .sliceLen | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
+  | .optionOkOr | .sliceLen | .sliceGetUncheckedRangeTo | .sliceGetUncheckedRangeFrom
   | .sliceGetUncheckedRange | .sliceGetUncheckedIndex
   | .numIsMultipleOf _ _ | .numNextMultipleOf _ _ | .numDivCeil _ _
   | .numCheckedAdd _ _ | .numCheckedMul _ _ | .numCheckedSub _ _

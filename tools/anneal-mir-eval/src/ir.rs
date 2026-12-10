@@ -1179,6 +1179,7 @@ pub enum CoreCallOp {
     OptionUnwrap {
         inner: Ty,
     },
+    OptionOkOr,
     TryBranchResult {
         ok: Ty,
         err: Ty,

@@ -223,6 +223,8 @@ pub enum CoreCallOp {
     OptionUnwrap {
         inner: Ty,
     },
+    /// `Option<I>::ok_or(E)`, for integer `I` and a fieldless, drop-free ZST `E`.
+    OptionOkOr,
     /// `<Result<ok, err> as Try>::branch`.
     TryBranchResult {
         ok: Ty,
@@ -825,7 +827,8 @@ impl Terminator {
                     | CoreCallOp::FromResidualResult { ok, err } => {
                         1 + ok.ast_nodes() + err.ast_nodes()
                     }
-                    CoreCallOp::SliceLen
+                    CoreCallOp::OptionOkOr
+                    | CoreCallOp::SliceLen
                     | CoreCallOp::SliceGetUncheckedRangeTo
                     | CoreCallOp::SliceGetUncheckedRangeFrom
                     | CoreCallOp::SliceGetUncheckedRange

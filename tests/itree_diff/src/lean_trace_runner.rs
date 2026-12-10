@@ -2410,7 +2410,7 @@ def describeUndefinedStepFault (prog : Program) (frame : FrameState) (mem : Memo
               | .unsafeCellNew _ | .unsafeCellIntoInner _
               | .cellNew _ | .cellIntoInner _
               | .optionIsSome _
-              | .optionIsNone _ | .optionUnwrap _ | .intToLeBytes _ _
+              | .optionIsNone _ | .optionUnwrap _ | .optionOkOr | .intToLeBytes _ _
               | .intFromLeBytes _ _ | .intToBeBytes _ _ | .intFromBeBytes _ _
               | .intToNeBytes _ _ | .intFromNeBytes _ _
               | .tryBranchResult _ _ | .tryBranchOption _

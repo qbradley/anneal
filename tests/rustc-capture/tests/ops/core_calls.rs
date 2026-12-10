@@ -57,6 +57,43 @@ fn unsupported_calls_fail_closed() {
 }
 
 #[test]
+fn option_ok_or_captures_integer_and_drop_free_zst_only() {
+    let cap = Capture::new(
+        b"pub struct E;\n\
+          pub fn selected(x: usize, n: usize) -> Result<usize, E> {\n\
+              Ok(x.checked_add(n).ok_or(E)?)\n\
+          }",
+    );
+    let out = cap.selected_command().output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let captured = cap.lean_source();
+    for call in ["numCheckedAdd", "optionOkOr", "tryBranchResult", "fromResidualResult"] {
+        assert!(captured.contains(&format!("CoreCallOp.{call}")), "{captured}");
+    }
+
+    for (definition, inner, error) in [
+        ("pub struct E(pub u8);", "usize", "E(1)"),
+        ("pub struct E; impl Drop for E { fn drop(&mut self) { panic!() } }", "usize", "E"),
+        ("pub struct E;", "bool", "E"),
+    ] {
+        let src = format!(
+            "{definition} pub fn selected(x: Option<{inner}>) -> Result<{inner}, E> {{ x.ok_or({error}) }}"
+        );
+        let rejected = Capture::new(src.as_bytes());
+        let out = rejected.selected_command().arg("--panic=abort").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{failure}");
+        let reason = failure.to_string();
+        assert!(
+            reason.contains("drop-free fieldless struct") || reason.contains("Drop impl"),
+            "{reason}"
+        );
+        rejected.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
 fn each_sysroot_num_method_captures_its_own_kind() {
     // Each `core::num` method maps to exactly one `SysrootNumKind`; a swapped
     // entry would otherwise still emit some valid kind.
