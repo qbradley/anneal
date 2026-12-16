@@ -57,6 +57,78 @@ fn unsupported_calls_fail_closed() {
 }
 
 #[test]
+fn option_ok_or_captures_integer_and_drop_free_zst_only() {
+    let cap = Capture::new(
+        b"pub struct E;\n\
+          pub fn selected(x: usize, n: usize) -> Result<usize, E> {\n\
+              Ok(x.checked_add(n).ok_or(E)?)\n\
+          }",
+    );
+    let out = cap.selected_command().output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let captured = cap.lean_source();
+    for call in ["numCheckedAdd", "tryBranchResult", "fromResidualResult"] {
+        assert!(captured.contains(&format!("CoreCallOp.{call}")), "{captured}");
+    }
+    assert!(!captured.contains("CoreCallOp.optionOkOr"), "{captured}");
+    let manifest = cap.manifest();
+    assert_eq!(
+        manifest["program"]["bodies"][1]["identity"],
+        "rust-path-v1::core::option::Option::<usize>::ok_or::<E>"
+    );
+    assert!(captured.contains("TerminatorKind.call\n"), "{captured}");
+
+    for (definition, inner, error) in [
+        ("pub struct E(pub u8);", "usize", "E(1)"),
+        ("pub struct E; impl Drop for E { fn drop(&mut self) { panic!() } }", "usize", "E"),
+        ("pub struct E;", "bool", "E"),
+    ] {
+        let src = format!(
+            "{definition} pub fn selected(x: Option<{inner}>) -> Result<{inner}, E> {{ x.ok_or({error}) }}"
+        );
+        let rejected = Capture::new(src.as_bytes());
+        let out = rejected.selected_command().arg("--panic=abort").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let failure = status(&out);
+        assert_eq!(failure["status"], "unsupported", "{failure}");
+        let reason = failure.to_string();
+        assert!(
+            reason.contains("drop-free fieldless struct") || reason.contains("Drop impl"),
+            "{reason}"
+        );
+        rejected.assert_no_capture_artifacts();
+    }
+}
+
+#[test]
+fn option_ok_or_import_preserves_error_layout_and_panic_modes() {
+    for (inner, alignment) in [("i8", 1), ("u128", 64)] {
+        for panic in ["unwind", "abort"] {
+            let source = format!(
+                "#[repr(align({alignment}))] pub struct E;\n\
+                 pub fn selected(x: Option<{inner}>, e: E) -> Result<{inner}, E> {{\n\
+                     x.ok_or(e)\n\
+                 }}"
+            );
+            let cap = Capture::new(source.as_bytes());
+            let out = cap.selected_command().arg(format!("--panic={panic}")).output().unwrap();
+            assert!(out.status.success(), "{inner}/{panic}: {}", stderr(&out));
+            let manifest = cap.manifest();
+            let bodies = manifest["program"]["bodies"].as_array().unwrap();
+            assert_eq!(bodies.len(), 2, "{manifest}");
+            let caller_types = bodies[0]["local_tys"].as_array().unwrap();
+            let callee_types = bodies[1]["local_tys"].as_array().unwrap();
+            assert_eq!(caller_types[2], callee_types[2]);
+            assert!(
+                bodies[1]["identity"].as_str().unwrap().starts_with("rust-path-v1::core::option::"),
+                "{manifest}"
+            );
+            assert!(!cap.lean_source().contains("CoreCallOp.optionOkOr"));
+        }
+    }
+}
+
+#[test]
 fn each_sysroot_num_method_captures_its_own_kind() {
     // Each `core::num` method maps to exactly one `SysrootNumKind`; a swapped
     // entry would otherwise still emit some valid kind.
